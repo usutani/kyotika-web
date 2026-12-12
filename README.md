@@ -1,30 +1,169 @@
-# Kyotika Web
+# 京チカ (Kyotika Web)
 
-京都のランドマーク一覧を表示する Rails アプリケーション。
+京都のランドマークを登録・管理し、クイズで遊べる Rails アプリケーションです。
+トップページはクイズ画面で、ランドマークの登録・編集はログイン後の管理画面から行います。
+
+公開サイト: https://kyotika.millvalleystudio.com/
 
 ## 環境要件
 
 - Ruby 4.0 系（`.ruby-version` を参照）
 - Rails 8.1 系（`Gemfile` を参照）
-- SQLite
+- SQLite 3
+- Node.js は不要（Importmap / Propshaft を使用）
 
 ## セットアップ
 
 ```bash
-bin/rails db:create db:migrate db:seed
+bin/setup --skip-server
+bin/rails db:seed   # 任意
+bin/dev
 ```
 
+- `bin/setup` は依存 gem のインストールと `db:prepare`（DB 作成・マイグレーション）を行います
+- サーバーまで起動する場合は `--skip-server` を付けずに `bin/setup` を実行します
 - `db:seed` は任意（投入なしでも動作する。投入分は未割当として管理者のみ閲覧可）
-- `db:seed` は冪等（再実行しても既存行は変更されない）
+- `db:seed` は冪等（再実行しても行は増えず、既存の内容は上書きされない。`updated_at` のみ更新される）
 - 注意：`db:seed:replant` は users・アカウントごと全テーブルを消去するため、本番では使用しないこと
+
+ユーザーが0人の状態では、ログイン画面から `/first_run` に転送されます。
+詳細は「[アカウント管理](#アカウント管理)」を参照してください。
 
 ## サーバー起動
 
 ```bash
-bin/rails server
+bin/dev
 ```
 
-http://localhost:3000 でアクセス
+http://localhost:3000 でアクセスできます。
+`bin/rails server` でも起動できます。
+
+## 機能
+
+### 通常クイズ
+
+トップページ（`/`）がクイズの開始画面です。
+
+1. 地域（全地域または特定の地域）と問題数を選択
+2. 「スタート」で出題開始
+3. 3択から回答
+4. 結果ページで正解率と回答一覧を確認
+
+- 問題数は 1〜対象ランドマーク数で指定
+- 回答ごとに正誤・正解・ランドマーク名・出典 URL を表示
+- 進行状況はセッションに保持（DB には保存しない）
+- 「クイズをやめる」で回答記録をリセット
+- 開発環境ではランドマーク ID を指定して出題対象を固定できる
+
+### 地図クイズ
+
+緯度・経度が登録されているランドマークを地図上で探すクイズです。
+
+1. 地域と問題数を選択して開始
+2. 地図をクリック/タップすると 🐕 が移動
+3. きらめき ✨ の近く（約 300m）に来るとクイズが開く
+4. 正解するとランドマークを発見（📍）。間違えても再挑戦できる
+
+- 地図は Leaflet + OpenStreetMap（タイルと CDN の取得にネットワークが必要）
+- 対象の約半数は最初は地図に表示されず、対象の半数（端数切り上げ）を発見すると出現する
+- 発見した 📍 をタップすると名前を表示
+- 「発見記録を見る」で一覧・発見のみ・タグ別に確認できる
+- 結果画面では、未発見のランドマークの問題・正解・URL などの詳細を表示しない
+- 進行状況はセッションに保持。「地図クイズをやめる」でリセット
+- 緯度・経度の両方が必要なため、登録時に座標を入力すること
+
+### ランドマーク・地域・タグ管理
+
+ランドマーク・地域・タグの管理にはログインが必要です。
+
+- メンバー：自分が登録したランドマークのみ表示・編集・削除できる
+- 管理者：すべてのランドマークを表示・編集・削除でき、登録者（creator）を再割当できる
+- 未割当のランドマーク（seed 投入分など）は管理者のみ閲覧できる
+- タグ・地域の追加と編集はログインユーザーが可能。削除は管理者のみ
+- ランドマークが紐づいている地域は削除できない
+- 一覧画面では地域での絞り込みとキーワード検索ができる
+
+### 無効な URL の確認（管理者）
+
+管理画面の「無効な URL」では、URL チェックの結果を確認できます。
+
+- 一覧は `doc/url_check_results.md` の `## Invalid URLs` セクションを読み込む
+- 各行には DB に保存された `url_status` / `url_checked_at` も併記される
+- 「再チェック」でそのランドマークの URL を個別に検証し、DB を更新できる
+
+`bin/rails landmarks:check_urls` は DB を更新しますが、`doc/url_check_results.md` は更新しません。
+調査結果ドキュメントは必要に応じて手動で更新してください。
+
+### DB エクスポート（管理者）
+
+管理画面の「DB エクスポート」から、seed 用の TSV を ZIP でダウンロードできます。
+
+1. 「エクスポート開始」を押す（バックグラウンドジョブで生成）
+2. 完了後に ZIP をダウンロード
+3. 展開して `db/seeds/` に置き、`bin/rails db:seed` で取り込む
+
+- ZIP は `tmp/exports/seeds.zip` に生成される（一時領域のため、必要時にすぐダウンロードする）
+- 登録者（creator）の情報は含まれないため、取り込んだランドマークは未割当になる
+- サーバー上で直接書き出す場合は `bin/rails seeds:dump` を使う
+
+## アカウント管理
+
+ロールは「管理者」と「メンバー」、状態は「有効」と「無効」があります。
+ランドマーク・地域・タグの管理はログイン必須です。
+
+### 初回起動
+
+ユーザーが0人の状態でログイン画面を開くと、最初の管理者作成画面（`/first_run`）に転送されます。
+
+1. `/first_run` で管理者アカウントを作成（アカウント名は「京チカ」で作成される）
+2. seed を投入する場合は `bin/rails db:seed`（投入分は未割当になり管理者のみ閲覧可）
+3. メンバー管理画面の招待 URL を共有し、メンバーを登録する
+4. 管理者は常時2人以上を推奨（単独管理者のパスワード忘れに備える）
+
+### メンバー招待
+
+1. 管理者でログインし「メンバー管理」を開く
+2. 招待 URL をメンバーに共有（再生成するまで何度でも利用可）
+3. メンバーは招待 URL から自己登録（ロールはメンバー固定）
+4. 招待 URL を再生成すると、古い URL は無効になる
+
+### ロールと状態の変更
+
+「メンバー管理」から以下を行えます。
+
+- ロールの変更（管理者 ⇔ メンバー）
+  - 自分自身をメンバーに変更することはできない
+  - 最後の有効な管理者をメンバーに変更することはできない
+- メンバーの無効化・有効化
+  - 無効化するとログインできなくなる
+  - 登録したランドマークは残り、管理者のみ閲覧できる
+- 仮パスワードの発行
+  - パスワードを忘れたメンバーに管理者が設定する
+  - 設定後、そのユーザーは再ログインが必要
+
+### パスワードを忘れた場合
+
+- メンバー：管理者に連絡し、メンバー管理画面で仮パスワードを発行してもらう
+- 仮パスワードでログイン後、プロフィール画面で本パスワードに変更する
+- プロフィール画面でパスワードを変更するには現在のパスワードが必要
+
+### 緊急時（管理者がログインできない場合）
+
+メール送信機能はないため、サーバーのコンソールから直接再設定します。
+
+```bash
+bin/rails console
+user = User.find_by(email_address: "管理者のメールアドレス")
+user.update!(password: "仮パスワード", password_confirmation: "仮パスワード")
+```
+
+本番（ONCE）では次のように実行します。
+
+```bash
+once exec kyotika.millvalleystudio.com bin/rails console
+```
+
+復旧後は本人にプロフィール画面でパスワードを変更させてください。
 
 ## デプロイ (ONCE)
 
@@ -72,6 +211,18 @@ once exec kyotika.millvalleystudio.com bundle info rails
 出力が `Gemfile.lock` に記載の rails バージョンと一致していれば、
 新しいイメージで動作している。
 
+### バックアップ
+
+本番の SQLite データベースは `storage/` 配下（`production.sqlite3` など）にあります。
+必要に応じて ONCE のバックアップを取得してください。
+
+```bash
+once backup kyotika.millvalleystudio.com kyotika-backup.tar
+```
+
+- `once deploy` / `once update` に `--auto-backup` を付けると自動バックアップを有効にできる
+- 復元は `once restore kyotika-backup.tar` で行う
+
 ### 動作確認
 
 ```bash
@@ -80,18 +231,6 @@ curl -s -o /dev/null -w "%{http_code}\n" https://kyotika.millvalleystudio.com/
 ```
 
 両方 `200` が返れば成功。ブラウザでは https://kyotika.millvalleystudio.com/ を開く。
-
-## クイズ
-
-京都のランドマークについてのクイズに挑戦できます。
-
-### 使い方
-
-1. トップページから「クイズ」を選択
-2. 問題数を選択
-3. 「スタート」をクリック
-4. 各問題に回答
-5. 結果ページで正解率を確認
 
 ## タスク
 
@@ -103,25 +242,34 @@ curl -s -o /dev/null -w "%{http_code}\n" https://kyotika.millvalleystudio.com/
 bin/rails landmarks:check_urls
 ```
 
+- URL が空のランドマークはスキップ
 - 各 URL に GET リクエストを送信
 - ステータスを `url_status` カラムに保存
+  - 2xx / 3xx: `valid`
+  - それ以外: `invalid_<HTTPステータス>`
+  - 例外: `error_<メッセージ>`
 - チェック日時を `url_checked_at` カラムに保存
+- 管理画面「無効な URL」から1件ずつ再チェックすることもできる
 
 ### HTTPS 変換
 
-対象の HTTP URL を HTTPS に変換します。
+固定の ID リストにあるランドマークの HTTP URL を HTTPS に変換します（一度きりの移行用）。
 
 ```bash
 bin/rails landmarks:upgrade_to_https
 ```
 
+対象 ID は `lib/tasks/landmarks.rake` に定義されています。
+
 ### seed データ再読み込み
 
-テーブルを Truncate してから seed を再実行します。
+すべてのテーブルを Truncate してから seed を再実行します。
 
 ```bash
 bin/rails db:seed:replant
 ```
+
+ユーザー・アカウントも消去されるため、本番では使用しないでください。
 
 ### seed データ書き出し
 
@@ -136,62 +284,28 @@ bin/rails seeds:dump
 - 登録者（creator）の情報は書き出しません（seed 投入分は未割当になります）
 - 書き出し後は `bin/rails db:seed` が冪等であることを確認してください
 
-## アカウント管理
-
-ランドマーク・タグの追加編集削除はログイン必須。ロールは管理者とメンバー。
-
-### 初回起動
-
-ユーザーが0人の状態でログイン画面を開くと、最初の管理者作成画面に転送される。
-
-1. `/first_run` で管理者アカウントを作成（seed 投入の前後どちらでも可）
-2. seed を投入する場合は `bin/rails db:seed`（投入分は未割当になり管理者のみ閲覧可）
-3. メンバー管理画面の招待URLを共有し、メンバーを登録する
-4. 管理者は常時2人以上を推奨（単独管理者のパスワード忘れに備える）
-
-### メンバー招待
-
-1. 管理者でログインし「メンバー管理」を開く
-2. 招待URLをメンバーに共有（再生成するまで何度でも利用可）
-3. メンバーは招待URLから自己登録（ロールはメンバー固定）
-
-### パスワードを忘れた場合
-
-- メンバー：管理者に連絡し、メンバー管理画面で仮パスワードを発行してもらう
-- 仮パスワードでログイン後、プロフィール画面で本パスワードに変更する
-
-### 緊急時（管理者がログインできない場合）
-
-メール送信機能はないため、サーバーのコンソールから直接再設定する。
-
-```bash
-bin/rails console
-user = User.find_by(email_address: "管理者のメールアドレス")
-user.update!(password: "仮パスワード", password_confirmation: "仮パスワード")
-```
-
-- 本番（Render）はダッシュボードの Shell から同手順で実行する
-- 復旧後は本人にプロフィール画面でパスワードを変更させる
-
 ## データ構造
+
+全テーブルに `created_at` / `updated_at` があります（以下では省略）。
+`users` / `accounts` / `sessions` は seed の対象外です。
 
 ### Landmarks テーブル
 
 | カラム | 型 | 説明 |
 |---|---|---|
 | id | integer | ID |
-| name | string | 名前 |
-| hiragana | string | 読み（ひらがな） |
-| latitude | float | 緯度 |
-| longitude | float | 経度 |
+| name | string | 名前（必須） |
+| hiragana | string | 読み（必須、ひらがな） |
+| latitude | float | 緯度（地図クイズに必要） |
+| longitude | float | 経度（地図クイズに必要） |
 | url | string | URL |
-| question | string | クイズ問題 |
-| answer1 | string | 回答1 |
-| answer2 | string | 回答2 |
-| answer3 | string | 回答3 |
-| correct | integer | 正解（1-3） |
-| creator_id | integer | 登録者（users への参照、空は未割当） |
-| region_id | integer | 地域（regions への参照） |
+| question | string | クイズ問題（必須） |
+| answer1 | string | 回答1（必須） |
+| answer2 | string | 回答2（必須） |
+| answer3 | string | 回答3（必須） |
+| correct | integer | 正解（1-3、必須） |
+| creator_id | integer | 登録者（users への参照、NULL は未割当） |
+| region_id | integer | 地域（regions への参照、必須） |
 | url_status | string | URL ステータス（valid/invalid_xxx/error_xxx） |
 | url_checked_at | datetime | URL チェック日時 |
 
@@ -200,23 +314,54 @@ user.update!(password: "仮パスワード", password_confirmation: "仮パス�
 | カラム | 型 | 説明 |
 |---|---|---|
 | id | integer | ID |
-| name | string | 地域名（一意） |
-| hiragana | string | 読み（ひらがな、ソート用） |
+| name | string | 地域名（必須・一意） |
+| hiragana | string | 読み（必須、ひらがな、ソート用） |
 
 ### Tags テーブル
 
 | カラム | 型 | 説明 |
 |---|---|---|
 | id | integer | ID |
-| name | string | タグ名 |
+| name | string | タグ名（必須・一意） |
 
 ### Taggings テーブル
 
 | カラム | 型 | 説明 |
 |---|---|---|
 | id | integer | ID |
-| landmark_id | integer | ランドマーク ID |
-| tag_id | integer | タグ ID |
+| landmark_id | integer | ランドマーク ID（必須） |
+| tag_id | integer | タグ ID（必須） |
+
+### Users テーブル
+
+| カラム | 型 | 説明 |
+|---|---|---|
+| id | integer | ID |
+| name | string | 名前（必須） |
+| email_address | string | メールアドレス（必須・一意・小文字に正規化） |
+| password_digest | string | パスワードハッシュ |
+| role | integer | 0: メンバー / 1: 管理者 |
+| status | integer | 0: 有効 / 1: 無効 |
+
+### Accounts テーブル
+
+| カラム | 型 | 説明 |
+|---|---|---|
+| id | integer | ID |
+| name | string | アカウント名（既定: 京チカ） |
+| join_code | string | 招待コード（一意） |
+| singleton_guard | integer | 単一レコードを保証するための値 |
+
+### Sessions テーブル
+
+| カラム | 型 | 説明 |
+|---|---|---|
+| id | integer | ID |
+| user_id | integer | ユーザー ID（必須） |
+| token | string | セッショントークン（必須・一意） |
+| ip_address | string | IP アドレス |
+| user_agent | string | User-Agent |
+| last_active_at | datetime | 最終アクセス日時 |
 
 ## seed ファイル形式（`db/seeds/`）
 
@@ -226,4 +371,32 @@ user.update!(password: "仮パスワード", password_confirmation: "仮パス�
 - `tags.tab`: `id name created_at updated_at`
 - `landmarks.tab`: `id name region latitude longitude url question answer1 answer2 answer3 correct created_at updated_at hiragana url_status url_checked_at`
   - `region` は地域名（`regions.tab` の `name` と一致させること）
+  - 一致する地域がない場合は「京都」の地域に割り当てられる（「京都」もない場合はエラー）
 - `taggings.tab`: `id landmark_id tag_id created_at updated_at`（各 ID は同ファイル内の ID を指す）
+
+## 開発
+
+### 技術構成
+
+- Rails 8.1 / Hotwire（Turbo + Stimulus）
+- Importmap（JavaScript）/ Propshaft（CSS）
+- SQLite
+
+### CI
+
+```bash
+bin/ci
+```
+
+`bin/ci` は以下を順に実行します。
+
+1. `bin/setup --skip-server`
+2. `bin/rubocop`
+3. `bin/bundler-audit`
+4. `bin/importmap audit`
+5. `bin/brakeman`
+6. `bin/rails test`
+7. `env RAILS_ENV=test bin/rails db:seed:replant`（seed の冪等性確認）
+
+システムテストは既定では実行されません。必要に応じて `bin/rails test:system` を実行してください。
+テストは `test/` 配下（コントローラ・モデル・ジョブ）にあります。
