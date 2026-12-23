@@ -16,14 +16,17 @@
 
 ```bash
 bin/setup --skip-server
-bin/rails db:seed   # 任意
 bin/dev
 ```
 
 - `bin/setup` は依存 gem のインストールと `db:prepare`（DB 作成・マイグレーション）を行います
+- DB の新規作成時は `db:prepare` が seed も自動投入します（本番の初回起動時も同様。投入分は未割当として管理者のみ管理画面で閲覧可）
 - サーバーまで起動する場合は `--skip-server` を付けずに `bin/setup` を実行します
-- `db:seed` は任意（投入なしでも動作する。投入分は未割当として管理者のみ閲覧可）
-- `db:seed` は冪等（再実行しても行は増えず、既存の内容は上書きされない。`updated_at` のみ更新される）
+- 既存の DB には自動投入されません。`db/seeds/` に追加された行を取り込む場合は `bin/rails db:seed` を実行します
+- `db:seed` は不足している行だけを追加します（同じ内容で再実行しても行は増えない）
+  - 地域・タグは名前、ランドマークは名前と地域の組で既存の行と照合する
+  - 既存の行は `updated_at` 以外更新されない
+  - DB 側で名前や地域を変更・削除した行は、seed の内容で再度追加される
 - 注意：`db:seed:replant` は users・アカウントごと全テーブルを消去するため、本番では使用しないこと
 
 ユーザーが0人の状態では、ログイン画面から `/first_run` に転送されます。
@@ -102,9 +105,14 @@ http://localhost:3000 でアクセスできます。
 2. 完了後に ZIP をダウンロード
 3. 展開して `db/seeds/` に置き、`bin/rails db:seed` で取り込む
 
+- 取り込みは不足している行の追加のみ（照合方法は「[セットアップ](#セットアップ)」を参照）
+  - 既存の行への編集内容は反映されない
+  - 名前や地域を変更したランドマークは、取り込み先に変更前の行があると新旧両方が残る
+  - エクスポート元と同じ内容にするには、空の DB に取り込む（開発環境では `bin/rails db:seed:replant`。ユーザーも消去される）
 - ZIP は `tmp/exports/seeds.zip` に生成される（一時領域のため、必要時にすぐダウンロードする）
 - 登録者（creator）の情報は含まれないため、取り込んだランドマークは未割当になる
-- サーバー上で直接書き出す場合は `bin/rails seeds:dump` を使う
+- ローカルの DB から `db/seeds/` へ直接書き出す場合は `bin/rails seeds:dump` を使う
+- 本番（ONCE）では `seeds:dump` ではなく ZIP をダウンロードする（コンテナ内の `db/seeds/` は永続化されず、更新時に失われる）
 
 ## アカウント管理
 
@@ -116,7 +124,7 @@ http://localhost:3000 でアクセスできます。
 ユーザーが0人の状態でログイン画面を開くと、最初の管理者作成画面（`/first_run`）に転送されます。
 
 1. `/first_run` で管理者アカウントを作成（アカウント名は「京チカ」で作成される）
-2. seed を投入する場合は `bin/rails db:seed`（投入分は未割当になり管理者のみ閲覧可）
+2. 自動投入された seed のランドマークを確認し、必要に応じて登録者を割り当てる（投入分は未割当で管理者のみ閲覧可）
 3. メンバー管理画面の招待 URL を共有し、メンバーを登録する
 4. 管理者は常時2人以上を推奨（単独管理者のパスワード忘れに備える）
 
@@ -155,6 +163,7 @@ http://localhost:3000 でアクセスできます。
 bin/rails console
 user = User.find_by(email_address: "管理者のメールアドレス")
 user.update!(password: "仮パスワード", password_confirmation: "仮パスワード")
+user.sessions.delete_all  # 既存のログインをすべて無効にする
 ```
 
 本番（ONCE）では次のように実行します。
@@ -220,8 +229,30 @@ once exec kyotika.millvalleystudio.com bundle info rails
 once backup kyotika.millvalleystudio.com kyotika-backup.tar
 ```
 
-- `once deploy` / `once update` に `--auto-backup` を付けると自動バックアップを有効にできる
-- 復元は `once restore kyotika-backup.tar` で行う
+自動バックアップを有効にするには、保存先を絶対パスで指定します（`--auto-backup` だけではエラーになる）。
+
+```bash
+once update kyotika.millvalleystudio.com --auto-backup --backup-path /path/to/backups
+```
+
+### 復元
+
+復元先のホスト名はバックアップ内の設定で決まります。
+同じホスト名のアプリが残っていると `hostname already in use` で失敗するため、先に削除します。
+削除から復元の完了まで、サイトは停止します。
+
+```bash
+# 1. 現在のデータを別名で退避（既存ファイルには上書きされない）
+once backup kyotika.millvalleystudio.com kyotika-before-restore.tar
+
+# 2. 既存のアプリを削除（データボリュームは残る）
+once remove kyotika.millvalleystudio.com
+
+# 3. バックアップから復元（新しいボリュームが作られる）
+once restore kyotika-backup.tar
+```
+
+- 復元を確認できるまで、`once remove` に `--remove-data` を付けないこと（データボリュームも削除される）
 
 ### 動作確認
 
@@ -282,7 +313,8 @@ bin/rails seeds:dump
 - `regions.tab`、`tags.tab`、`landmarks.tab`、`taggings.tab` を上書きします
 - `landmarks.tab` の `region` 列には地域名が入ります（手編集時は地域名で指定）
 - 登録者（creator）の情報は書き出しません（seed 投入分は未割当になります）
-- 書き出し後は `bin/rails db:seed` が冪等であることを確認してください
+- 書き出し後は `bin/rails db:seed` を再実行しても行が増えないことを確認してください
+- 本番（ONCE）では使わず、「[DB エクスポート](#db-エクスポート管理者)」の ZIP を使ってください
 
 ## データ構造
 
