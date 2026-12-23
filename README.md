@@ -424,7 +424,7 @@ bin/ci
 
 1. `bin/setup --skip-server`
 2. `bin/rubocop`
-3. `bin/bundler-audit`
+3. `bin/bundler-audit check --update`（脆弱性 DB を更新してから監査。ネットワークが必要）
 4. `bin/importmap audit`
 5. `bin/brakeman`
 6. `bin/rails test`
